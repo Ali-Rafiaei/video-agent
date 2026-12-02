@@ -25,3 +25,34 @@ In the extracted release, 54 `events.txt` files, 54 `mapping.txt` files and 14 `
 
 **D6. Nothing public (repo, README, demo) contains VIRAT footage.**
 The VIRAT usage agreement forbids distributing any part of the dataset to people who haven't agreed to its terms. The only exception is a few frames or short clips in scientific publications or lectures, and a public Hugging Face Space or a portfolio README is neither. Development and evals use VIRAT locally. The public demo (Day 37), and any GIFs or screen captures shown publicly (Days 28 and 38), use footage I record myself.
+
+## Day 12 (2026-12-02)
+
+**D7. Release 2.0 annotation format** (from `data/raw/release2/docs/README_format_release2.txt`, checked against the 31 scene-0002 clips).
+
+`events.txt`: one line per event per frame, space-separated, CRLF line endings.
+1 event_id (unique within a clip only) · 2 event_type · 3 duration (frames) · 4 start_frame · 5 end_frame · 6 current_frame · 7 x (left) · 8 y (top) · 9 w · 10 h
+
+Event types: 1 loading an object into a vehicle · 2 unloading from a vehicle · 3 opening a trunk · 4 closing a trunk · 5 getting into a vehicle · 6 getting out of a vehicle · 7 gesturing · 8 digging · 9 carrying an object · 10 running · 11 entering a facility · 12 exiting a facility
+
+`objects.txt`: one line per object per frame.
+1 object_id (unique within a file) · 2 duration · 3 current_frame · 4 x · 5 y · 6 w · 7 h · 8 object_type
+Object types: 1 person · 2 car · 3 other vehicle · 4 object (usually carried) · 5 bike
+
+`mapping.txt`: one line per event: event_id, event_type, duration, start_frame, end_frame, n_objects, then one 0/1 column per object (object_id = column number − 7, counting columns from 1).
+
+Checked in the data, not stated in the README:
+- Frames are 0-based (smallest start frame is 0), and `end_frame` is inclusive: `duration == end_frame − start_frame + 1` for all 107 events. So an event spans `[start/fps, (end+1)/fps)`.
+- event_type, duration, start and end are constant across an event's lines. Read them from the first line; don't use min/max of current_frame (event 44 in `000200_04` has 73 frames without a box).
+- Event IDs aren't renumbered per clip (some clips start at 31 or 36), so the key is `(clip_id, event_id)`.
+- Scene-0002 events last 0.6–58.9 s (median 4.9 s at 30 fps).
+- `objects.txt` has an undocumented object_type 0 (21,840 rows), and two files have a few corrupted lines with merged columns (`000200_01`, `000206_09`). This doesn't affect `load_events`, which reads only `events.txt`. Anything that reads `objects.txt` must skip lines that don't have 8 columns.
+
+**D8. `extract_clip` returns up to `n_frames` unique frames, not exactly `n_frames`.**
+When the time range holds fewer frames than `n_frames` (under about 0.5 s for 16 frames), it returns each frame once instead of repeating frames. Repeats cost about 144 VLM tokens each, add no information, and could make the VLM think nothing moved. The card's test changes from "exactly `n_frames`" to "at most `n_frames`, unique, inside the range".
+
+**D9. The project environment lives at `~/.venvs/video-agent`, not `.venv/` in the repo.**
+The repo is on an NTFS drive mounted through FUSE, which has no execute bit, so `uv run pytest` (and every other console script) failed with "Permission denied". Setting `UV_PROJECT_ENVIRONMENT=~/.venvs/video-agent` (a fish universal variable) puts the environment on the ext4 home drive. That also lets uv hardlink from its cache. The repo, `pyproject.toml` and `uv.lock` are unchanged.
+
+**D10. `inspect_video.py` draws the annotated event box and saves an enlarged crop.**
+Scene 0002 is filmed from far away, so people are about 30-60 px tall and the Day 12 "debug frames show the event" check was unreliable on bare frames. The script reads the per-frame event boxes itself (`load_events`/`GtEvent` stay times-only, as the card specifies) and saves `*_full.jpg` (box + label) and `*_crop.jpg` (padded crop, enlarged to 448 px). Debug output only; ground truth never reaches the index.
