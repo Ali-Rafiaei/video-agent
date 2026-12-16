@@ -56,3 +56,25 @@ The repo is on an NTFS drive mounted through FUSE, which has no execute bit, so 
 
 **D10. `inspect_video.py` draws the annotated event box and saves an enlarged crop.**
 Scene 0002 is filmed from far away, so people are about 30-60 px tall and the Day 12 "debug frames show the event" check was unreliable on bare frames. The script reads the per-frame event boxes itself (`load_events`/`GtEvent` stay times-only, as the card specifies) and saves `*_full.jpg` (box + label) and `*_crop.jpg` (padded crop, enlarged to 448 px). Debug output only; ground truth never reaches the index.
+
+## Day 13 (2026-12-05)
+
+**D11. YOLO runs at `imgsz=1280`, not the default 640.**
+Frames are 1280×720 and scene 0002 is far-field: people are about 20 px tall. At 640 the frame is halved before detection, so people would be about 10 px, below what YOLO detects reliably. 1280 keeps native resolution and still runs at about 14 video seconds per wall second (see `benchmarks.md`).
+
+**D12. The tracker stays at 5 fps. Person tracks fragmenting is a known limitation.**
+On `VIRAT_S_000200_00_000100_000171`, which has 2 real people, 5 fps gave 8 person tracks and 10 fps gave 12, at 1.7× the cost (12.5 vs 7.5 video s per wall s). Parked cars keep one ID for the whole clip at both rates. The cause is the detector, not motion between frames: people are about 19 px tall with confidence about 0.25–0.35, so they drop below threshold on some frames. More frames give more chances to drop out, and ByteTrack's `track_buffer` (30 frames) shrinks from 6 s to 3 s. Also, ultralytics re-matches lost tracks only in the first stage, where `fuse_score` requires IoU × confidence > 0.2, which a small, low-confidence box rarely reaches. Consequence: person counts overcount, and a person's visit can split into several tracks. Candidate fixes are in `later.md`, to be measured on Day 34 against this 8-tracks-for-2-people baseline.
+
+**D13. `model.track(..., persist=False)`, not `persist=True` as on the card.**
+With `persist=True`, ultralytics reuses the same tracker for every video in one run: IDs don't restart, and a lost track from one clip can be matched to a box in the next clip. Clips are separate recordings, so each video gets a fresh tracker. Track IDs are made unique across videos by the `f"{video_id}:{local_id}"` prefix.
+
+**D14. `lap` is a declared dependency (`uv add "lap>=0.5.12"`).**
+ByteTrack's matching needs it. When it is missing, ultralytics runs `pip install lap` by itself at runtime, which would put a package in the environment that `uv.lock` doesn't know about.
+
+**D15. One SQLite transaction per video.**
+The insert helpers in `store/sqlite.py` don't commit. `index_video` wraps the video row, tracks, detections and `indexed_stage = 1` in one `with conn:` block. A crash halfway leaves nothing, rather than a video with tracks but only some of its detections. That makes "skip videos at stage ≥ 1" a safe rerun rule.
+
+**D16. `agnostic_nms=True`: duplicate boxes are removed across classes, not per class.**
+By default YOLO's non-maximum suppression runs separately for each class, so a van scored as both car and truck keeps both boxes, and ByteTrack tracks them as two vehicles. In `VIRAT_S_000200_03_000657_000899` at 64 s, car track 35 and truck track 39 had almost the same box (IoU ≈ 0.83). With agnostic NMS that clip went from 23 car + 10 truck tracks to 21 + 8, and the van is one track. Person tracks stayed the same (8 and 21).
+Why it doesn't remove people next to cars: NMS only merges boxes with IoU > 0.7. IoU doesn't depend on distance (it's a ratio of areas), and a person's box is about a third of even a car's rear view, so a person and a car top out around IoU 0.3, even at the trunk.
+Known cost: a rider and their bicycle or motorcycle have similar boxes and can exceed 0.7, so one of them may be removed. That was accepted without testing: scene 0002 has only 8 annotated bikes, in 2 of 31 clips (`VIRAT_S_000201_00_000018_000380` and `VIRAT_S_000206_09_001714_001851`), and no VIRAT event type involves a bike. If it matters later, test on `000201_00`, which also has trunk events at 305–325 s.
