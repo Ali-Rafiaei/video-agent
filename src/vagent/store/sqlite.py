@@ -1,8 +1,8 @@
-"""SQLite store for the structured index: videos, object tracks and their boxes.
+"""SQLite store for the structured index: videos, object tracks, their boxes and events.
 
 One file (data/index/index.db). Written by the offline indexer, read by the
-agent's tools. Contains only what our own detector and tracker produce,
-never VIRAT ground truth.
+agent's tools. Contains only what our own detector and tracker produce
+(and events derived from that), never VIRAT ground truth.
 """
 
 import sqlite3
@@ -36,6 +36,23 @@ class DetectionRow(BaseModel):
     conf: float
 
 
+class EventRow(BaseModel):
+    """One derived event, computed from our own tracks (never from VIRAT ground truth).
+
+    kind is "zone_enter", "zone_exit" or "stationary". Enter/exit are instants,
+    so end_s == start_s and duration_s == 0. For stationary, zone is the smallest
+    zone the object stood in, or None if it stood outside every zone.
+    """
+
+    video_id: str
+    track_id: str
+    kind: str
+    zone: str | None
+    start_s: float
+    end_s: float
+    duration_s: float
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
     video_id TEXT PRIMARY KEY,
@@ -66,8 +83,23 @@ CREATE TABLE IF NOT EXISTS detections (
     conf REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS events (
+    event_id INTEGER PRIMARY KEY,  -- SQLite fills this in (rowid)
+    video_id TEXT NOT NULL REFERENCES videos(video_id),
+    track_id TEXT NOT NULL REFERENCES tracks(track_id),
+    kind TEXT NOT NULL CHECK (kind IN ('zone_enter', 'zone_exit', 'stationary')),
+    zone TEXT,  -- NULL: stationary outside every zone
+    start_s REAL NOT NULL,
+    end_s REAL NOT NULL,
+    duration_s REAL NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_video_id_cls ON tracks(video_id, cls);
 CREATE INDEX IF NOT EXISTS idx_detections_track_id_t_s ON detections(track_id, t_s);
+-- Agent questions filter events across all videos by kind and zone
+-- ("stationary in parking_row_d"), so those lead, not video_id.
+CREATE INDEX IF NOT EXISTS idx_events_kind_zone ON events(kind, zone);
+CREATE INDEX IF NOT EXISTS idx_events_track_id ON events(track_id);
 """
 
 
@@ -117,6 +149,48 @@ def insert_detections(
             "INSERT INTO detections (track_id, t_s, x1, y1, x2, y2, conf) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [(d.track_id, d.t_s, d.x1, d.y1, d.x2, d.y2, d.conf) for d in batch],
         )
+
+
+def delete_events(conn: sqlite3.Connection, video_id: str) -> None:
+    """Remove a video's events, so they can be recomputed (e.g. after editing zones)."""
+    conn.execute("DELETE FROM events WHERE video_id = ?", (video_id,))
+
+
+def insert_events(conn: sqlite3.Connection, events: list[EventRow]) -> None:
+    """Insert derived events. event_id is left out; SQLite assigns it."""
+    conn.executemany(
+        "INSERT INTO events (video_id, track_id, kind, zone, start_s, end_s, duration_s) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (e.video_id, e.track_id, e.kind, e.zone, e.start_s, e.end_s, e.duration_s)
+            for e in events
+        ],
+    )
+
+
+def get_track_boxes(
+    conn: sqlite3.Connection, video_id: str
+) -> dict[str, list[tuple[float, float, float, float, float]]]:
+    """Every track of a video with its boxes: {track_id: [(t_s, x1, y1, x2, y2), ...]}.
+
+    One query for the whole video; boxes come out sorted by time within each track.
+    """
+    cur = conn.execute(
+        "SELECT d.track_id, d.t_s, d.x1, d.y1, d.x2, d.y2 FROM detections d "
+        "JOIN tracks t ON t.track_id = d.track_id "
+        "WHERE t.video_id = ? ORDER BY d.track_id, d.t_s",
+        (video_id,),
+    )
+    boxes: dict[str, list] = {}
+    for track_id, *box in cur:
+        boxes.setdefault(track_id, []).append(tuple(box))
+    return boxes
+
+
+def get_frame_width(conn: sqlite3.Connection, video_id: str) -> int:
+    """Frame width in pixels (boxes and zones are in this pixel space)."""
+    return conn.execute(
+        "SELECT width FROM videos WHERE video_id = ?", (video_id,)
+    ).fetchone()[0]
 
 
 def set_stage(conn: sqlite3.Connection, video_id: str, stage: int) -> None:

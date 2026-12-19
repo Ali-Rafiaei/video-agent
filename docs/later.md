@@ -10,3 +10,7 @@ Ideas outside the current plan. Not to be built before Day 40.
   - stitching tracks afterwards: join a track that ends to one of the same class that starts nearby within a few seconds
   - tiled inference (e.g. SAHI) to raise detector confidence on small people
 - **Store `videos.path` relative to the repo root.** It is absolute now, so `index.db` only works on this machine.
+- **Static objects detected as people.** Two fixed objects in scene 0002 become person tracks that never move, so they produce long `stationary` events:
+  - the pay station in `parking_row_d`, around box (1059,370)-(1069,401): person track 12 in `VIRAT_S_000200_03_000657_000899`, conf ≈ 0.5, stationary for 197 s
+  - the no-entry sign at the back, around (964,273)-(973,300): person track 29 in `VIRAT_S_000200_00_000100_000171`, conf ≈ 0.3
+  A confidence threshold won't remove the pay station without also losing real far-away people. Candidate fix: list these boxes per camera in the zones YAML and drop person detections with IoU > 0.7 against one. A real person standing next to the pay station (track 5 in the same clip) only partly overlaps it, so they should survive.
