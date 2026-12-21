@@ -22,3 +22,48 @@ Setup: `yolo11m.pt` + ByteTrack (ultralytics 8.4.226, default `bytetrack.yaml`),
 - Parked cars keep one ID for the whole clip: 4 of 4 in the 70 s clip, 5 of 5 in the 241 s clip.
 - People fragment: 8 person tracks for 2 real people at 5 fps, and 12 at 10 fps (D12).
 - Per-class NMS turned one van into a car track and a truck track at the same time (241 s clip, 64 s). Agnostic NMS fixes this (D16).
+
+## Full index of scene 0002 (2026-12-20)
+
+`uv run python -m vagent.ingest.build_index`, all 31 clips (75.4 min). 3 clips were already tracked from earlier tests, so stage 1 covered 28.
+
+| Stage | Videos | Wall time | Speed | Peak VRAM (PyTorch) |
+|---|---|---|---|---|
+| 1, detection + tracking | 28 (69.5 min of video) | 307 s | 13.6× overall (12.8–14.5× per clip, about 70 frames/s) | 0.30 GiB |
+| 2, zone and stationary events | 28 | 4 s | CPU only | — |
+| 3, SigLIP 2 embeddings, 1 fps | 31 (4,534 frames) | 27 s for 28 clips | about 155 frames/s including decoding | 0.95 GiB |
+| **Total** | 31 | **339 s** | | |
+| Second run (nothing to do) | 0 | **1.3 s** | no model loaded | — |
+
+`nvidia-smi` wasn't captured during this run. The earlier tracking measurement (0.8 GiB including the CUDA context) is the reference.
+
+The 5–6 min projection for tracking held: 307 s.
+
+**Index on disk:** `index.db` 89.4 MB, `chroma/` 21.2 MB.
+
+**What's in it:**
+- 1,988 tracks: car 1,177, person 687, truck 110, bus 8, bicycle 5, motorcycle 1. That's 591,299 boxes.
+- 1,953 events: 852 stationary, 546 zone_enter, 555 zone_exit.
+- 4,534 frame vectors.
+
+**Person fragmentation, at full scale (D12):** 687 person tracks is far more than the number of real people. The worst clip, `VIRAT_S_000206_07_001501_001600`, has 25 person tracks per minute. 19 person tracks are stationary for over 60 s, and at least one of those (the pay station, see `later.md`) is a fixed object.
+
+## Text search over frames (2026-12-20)
+
+SigLIP 2 (`google/siglip2-base-patch16-224`), 4,534 frames of scene 0002 at 1 fps, top 3 per query, judged by eye. The thumbnails are in `data/debug/search/` (gitignored, D20).
+
+| Query | Top 3 (video, t) | Scores | Verdict |
+|---|---|---|---|
+| a person opening a car trunk | `000203_07` 0 s, `000202_00` 739 s, `000203_07` 99 s | 0.059–0.058 | ✗ 0 of 3 |
+| a white van | `000203_07` 97, 95, 96 s | 0.071–0.069 | ✓ 3 of 3: one white box truck, three neighbouring seconds |
+| someone carrying a box | `000206_07` 33 s, `000202_00` 739 s, `000202_00` 372 s | 0.050–0.049 | ✗ 0 of 3 |
+| a person on a bicycle | `000201_00` 12, 10 s, `000201_01` 122 s | 0.081–0.073 | ✓ 2 of 3 (third wrong) |
+| an empty parking lot | `000200_00` 2, 4, 1 s | 0.155–0.154 | ✓ the emptiest recording (the lot is never fully empty) |
+
+**3 of 5 queries sensible**, which is exactly the Day 15 bar.
+- **Large, whole-frame things work:** a box truck, a bicycle, how full the lot is.
+- **Small people doing things fail:** a trunk being opened, a box being carried. A ~20 px person becomes ~6 px in the 224×224 input, so the action isn't visible to the model.
+
+So search can propose candidates for vehicles and scenes, but actions need the tracks/events tools or a VLM on the clip (Day 17). The trunk and box queries share a hit (`000202_00` 739 s), which suggests a generic "people near cars" frame rather than the action.
+
+**Near-duplicate hits:** for 2 of the 5 queries, all three hits are neighbouring seconds of one moment. See `later.md`.

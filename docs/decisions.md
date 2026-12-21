@@ -85,3 +85,14 @@ Known limits: a crossing shorter than 1 s gives no event (car 153 in `VIRAT_S_00
 
 **D18. Stationary: box centre within 2% of frame width (≈ 26 px) for at least 10 s, labelled with the smallest zone it stood in.**
 For each sample, the 10 s window starting there is still if every box centre in it is within 26 px of the first one. Overlapping still windows join into one event, so a car parked for 60 s gives one event, not fifty. The box centre is used, not the bottom-centre, because a standing person's feet move but their box centre barely does. The zone is the smallest one that contains the ground point at the middle of the interval: a car in row d is also inside `parking_lot`, and row d is the more specific answer. This lets "parked in row d for over a minute" be a single SQL query. Known limit: a fragmented track splits its stationary time (D12), and each piece needs 10 s on its own.
+
+**D19. `build_index` runs stage by stage (all videos through tracking, then all through events, then all through embeddings), not video by video.**
+- Only one model is on the GPU at a time. YOLO is freed before SigLIP 2 loads, and later the vLLM server (Day 17) needs most of the card.
+- A crash in a later stage never costs earlier work. Each stage commits per video and records it in `videos.indexed_stage`, so a rerun continues where it stopped.
+- Each stage only runs for videos below it, and a model only loads if some video needs its stage, so a second run of a finished index does nothing and loads nothing (about 1 s).
+- Each stage can be timed on its own, which `docs/benchmarks.md` needs.
+Cost: no video is fully searchable until the last stage reaches it. That doesn't matter for an offline batch job.
+Stage 3 writes to Chroma and then sets the stage in SQLite. The two stores can't share a transaction, so a crash between them leaves the video at stage 2, and the rerun's `upsert` overwrites the same frame ids without duplicating anything.
+
+**D20. Search thumbnails go to `data/debug/search/` (gitignored), not `docs/img/` as the roadmap says.**
+They are VIRAT frames, and D6 keeps VIRAT footage out of the public repo. Only a results table (query, video, time, score, verdict) is committed, in `docs/benchmarks.md`.
