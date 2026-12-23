@@ -1,4 +1,4 @@
-"""SQLite store for the structured index: videos, object tracks, their boxes and events.
+"""SQLite store for the structured index: videos, object tracks, their boxes, events and zone visits.
 
 One file (data/index/index.db). Written by the offline indexer, read by the
 agent's tools. Contains only what our own detector and tracker produce
@@ -53,6 +53,22 @@ class EventRow(BaseModel):
     duration_s: float
 
 
+class TrackZoneRow(BaseModel):
+    """One visit of a track to a zone: inside from start_s to end_s.
+
+    Uses the same 1 s hysteresis as zone_enter/zone_exit, so the two always
+    agree. A track inside two overlapping zones (a row within the lot) has a
+    row for each. Lets the agent ask "cars seen in parking_row_d" with no
+    geometry at question time.
+    """
+
+    video_id: str
+    track_id: str
+    zone: str
+    start_s: float
+    end_s: float
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
     video_id TEXT PRIMARY KEY,
@@ -94,12 +110,21 @@ CREATE TABLE IF NOT EXISTS events (
     duration_s REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS track_zones (
+    video_id TEXT NOT NULL REFERENCES videos(video_id),
+    track_id TEXT NOT NULL REFERENCES tracks(track_id),
+    zone TEXT NOT NULL,
+    start_s REAL NOT NULL,
+    end_s REAL NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_tracks_video_id_cls ON tracks(video_id, cls);
 CREATE INDEX IF NOT EXISTS idx_detections_track_id_t_s ON detections(track_id, t_s);
 -- Agent questions filter events across all videos by kind and zone
 -- ("stationary in parking_row_d"), so those lead, not video_id.
 CREATE INDEX IF NOT EXISTS idx_events_kind_zone ON events(kind, zone);
 CREATE INDEX IF NOT EXISTS idx_events_track_id ON events(track_id);
+CREATE INDEX IF NOT EXISTS idx_track_zones_track_id_zone ON track_zones(track_id, zone);
 """
 
 
@@ -164,6 +189,19 @@ def insert_events(conn: sqlite3.Connection, events: list[EventRow]) -> None:
             (e.video_id, e.track_id, e.kind, e.zone, e.start_s, e.end_s, e.duration_s)
             for e in events
         ],
+    )
+
+
+def delete_track_zones(conn: sqlite3.Connection, video_id: str) -> None:
+    """Remove a video's zone visits, so they can be recomputed with its events."""
+    conn.execute("DELETE FROM track_zones WHERE video_id = ?", (video_id,))
+
+
+def insert_track_zones(conn: sqlite3.Connection, visits: list[TrackZoneRow]) -> None:
+    """Insert zone visits for a video."""
+    conn.executemany(
+        "INSERT INTO track_zones (video_id, track_id, zone, start_s, end_s) VALUES (?, ?, ?, ?, ?)",
+        [(v.video_id, v.track_id, v.zone, v.start_s, v.end_s) for v in visits],
     )
 
 

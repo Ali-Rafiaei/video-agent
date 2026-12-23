@@ -37,6 +37,8 @@ Setup: `yolo11m.pt` + ByteTrack (ultralytics 8.4.226, default `bytetrack.yaml`),
 
 `nvidia-smi` wasn't captured during this run. The earlier tracking measurement (0.8 GiB including the CUDA context) is the reference.
 
+After `track_zones` was added to stage 2 (D21), `events --redo` on all 31 clips takes 5.5 s and writes 3,111 zone visits for 1,819 tracks. The event counts are unchanged.
+
 The 5–6 min projection for tracking held: 307 s.
 
 **Index on disk:** `index.db` 89.4 MB, `chroma/` 21.2 MB.
@@ -66,4 +68,17 @@ SigLIP 2 (`google/siglip2-base-patch16-224`), 4,534 frames of scene 0002 at 1 fp
 
 So search can propose candidates for vehicles and scenes, but actions need the tracks/events tools or a VLM on the clip (Day 17). The trunk and box queries share a hit (`000202_00` 739 s), which suggests a generic "people near cars" frame rather than the action.
 
-**Near-duplicate hits:** for 2 of the 5 queries, all three hits are neighbouring seconds of one moment. See `later.md`.
+**Near-duplicate hits:** for 2 of the 5 queries, all three hits are neighbouring seconds of one moment. Fixed on 2026-12-23 with temporal NMS in the `search_frames` tool (D22): "a white van" now returns `000203_07` 97 s, `000202_00` 651 s (a white minibus) and `000203_04` 71 s (a pickup with a white cover), all reasonable matches for the query. "An empty parking lot" now returns 2, 9 and 47 s of `000200_00`.
+
+## Tool latency (2026-12-23)
+
+`call_tool` on the full index, warm (second call), RTX GPU for the SigLIP text encoder. The Day 16 budget is 200 ms per call. `test_tool_answers_in_under_200_ms` checks it on every test run.
+
+| Tool | Call | Warm time |
+|---|---|---|
+| `list_videos` | all 31 videos with zones | under 82 ms (82 ms is the cold first call, including opening the DB and reading the zone files) |
+| `search_frames` | "a white van", top 3, all videos | 3.6 ms (first call 5.6 s: loads SigLIP 2) |
+| `query_tracks` | cars in `parking_row_d` | 7 ms |
+| `query_events` | stationary ≥ 60 s in `parking_lot` | 6 ms |
+| `get_track_timeline` | 918 detections downsampled to 50 | 4 ms |
+| `inspect_clip` | stub until Day 17 | under 1 ms |

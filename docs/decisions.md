@@ -96,3 +96,13 @@ Stage 3 writes to Chroma and then sets the stage in SQLite. The two stores can't
 
 **D20. Search thumbnails go to `data/debug/search/` (gitignored), not `docs/img/` as the roadmap says.**
 They are VIRAT frames, and D6 keeps VIRAT footage out of the public repo. Only a results table (query, video, time, score, verdict) is committed, in `docs/benchmarks.md`.
+
+**D21. Stage 2 also writes a `track_zones` table (track, zone, start_s, end_s), so `query_tracks(zone=...)` is a plain SQL read.**
+The alternatives were to infer zones from events, or to run point-in-polygon on every query. Events miss any track that is already inside a zone when first seen and never stops there for 10 s: 1,426 of the 3,111 visits have no event. Point-in-polygon at query time means up to ~590k detections per call, too slow for a 200 ms tool budget.
+Visits use the same 1 s hysteresis as enter/exit, so the two agree: every enter starts a visit and every exit ends one (checked on the full index).
+
+**D22. `search_frames` removes near-duplicate hits with temporal NMS (5 s window), not MMR.**
+Neighbouring frames of the fixed camera are about 0.998 similar, so MMR's embedding-diversity term can barely tell them apart. Skipping any hit within 5 s of a better hit in the same video targets exactly the redundancy we see. The tool fetches 5× top_k from Chroma, so top_k hits survive the removal.
+
+**D23. A stationary event matches a zone if the object stood anywhere inside it, not only in the zone its `zone` column names.**
+The column holds the smallest zone (D18), so a car parked in `parking_row_d` is labelled `parking_row_d`. Matching the column alone, "stationary in parking_lot" found 14 events; also checking the track's zone visits (D21) finds 819.

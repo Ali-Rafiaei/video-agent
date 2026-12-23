@@ -1,4 +1,5 @@
-"""Derived events: turn our own tracks into zone enter/exit and stationary events.
+"""Derived events: turn our own tracks into zone enter/exit and stationary events,
+plus zone visits (which zones each track was in, and when).
 
 Usage (stage 2 of indexing; needs stage 1 from detect_track first):
     uv run python -m vagent.ingest.events [<video_id> ...] [--redo]
@@ -24,12 +25,15 @@ import yaml
 from vagent.ingest.virat import REPO_ROOT
 from vagent.store.sqlite import (
     EventRow,
+    TrackZoneRow,
     delete_events,
+    delete_track_zones,
     get_frame_width,
     get_stage,
     get_track_boxes,
     init_db,
     insert_events,
+    insert_track_zones,
     set_stage,
 )
 
@@ -160,6 +164,51 @@ def zone_events(
     return events
 
 
+def zone_visits(
+    times: list[float], inside: list[bool], min_stable_s: float = MIN_STABLE_S
+) -> list[tuple[float, float]]:
+    """Time spans the track was in one zone: [(start, end), ...].
+
+    Follows the same hysteresis as the enter/exit events: a visit starts at the
+    first sample (if the track starts inside) or at an enter, and ends at the
+    matching exit or at the track's last sample. Edge jitter makes no visit.
+    """
+    start = times[0] if inside[0] else None
+    visits = []
+    for t, entered in stable_changes(times, inside, min_stable_s):
+        if entered:
+            start = t
+        else:
+            visits.append((start, t))
+            start = None
+    if start is not None:
+        visits.append((start, times[-1]))
+    return visits
+
+
+def track_zone_visits(
+    video_id: str,
+    track_id: str,
+    boxes: list[Box],
+    zones: dict[str, np.ndarray],
+) -> list[TrackZoneRow]:
+    """Zone visits for one track, for every zone (overlapping zones each count)."""
+    if not boxes:
+        return []
+    times = [b[0] for b in boxes]
+    points = [ground_point(b) for b in boxes]
+    rows = []
+    for name, poly in zones.items():
+        inside = [in_zone(p, poly) for p in points]
+        for start, end in zone_visits(times, inside):
+            rows.append(
+                TrackZoneRow(
+                    video_id=video_id, track_id=track_id, zone=name, start_s=start, end_s=end
+                )
+            )
+    return rows
+
+
 # ---------------------------------------------------------------- stationary
 
 
@@ -242,7 +291,7 @@ def stationary_events(
 
 
 def index_events(conn, video_id: str, redo: bool = False) -> None:
-    """Compute and store all events for one video, then mark it stage 2.
+    """Compute and store all events and zone visits for one video, then mark it stage 2.
 
     Skipped if the video has no tracks yet (stage < 1), or already has events
     (stage >= 2) unless redo, e.g. after editing the zones. Old events are
@@ -259,18 +308,23 @@ def index_events(conn, video_id: str, redo: bool = False) -> None:
     zones = load_zones(video_id)
     width = get_frame_width(conn, video_id)
     events: list[EventRow] = []
+    visits: list[TrackZoneRow] = []
     for track_id, boxes in get_track_boxes(conn, video_id).items():
         events += zone_events(video_id, track_id, boxes, zones)
         events += stationary_events(video_id, track_id, boxes, zones, width)
+        visits += track_zone_visits(video_id, track_id, boxes, zones)
 
     with conn:
         delete_events(conn, video_id)
         insert_events(conn, events)
+        delete_track_zones(conn, video_id)
+        insert_track_zones(conn, visits)
         set_stage(conn, video_id, max(stage, 2))  # never lower a later stage (3)
 
     per_kind = Counter(e.kind for e in events)
     print(f"{video_id}: {len(events)} events ("
-          + ", ".join(f"{k} {n}" for k, n in sorted(per_kind.items())) + ")")
+          + ", ".join(f"{k} {n}" for k, n in sorted(per_kind.items()))
+          + f"), {len(visits)} zone visits")
 
 
 def main() -> None:

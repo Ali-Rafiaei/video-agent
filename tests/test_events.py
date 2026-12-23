@@ -11,6 +11,7 @@ from vagent.ingest.events import (
     smallest_zone,
     stable_changes,
     stationary_events,
+    track_zone_visits,
     zone_events,
 )
 
@@ -88,6 +89,39 @@ def test_ground_point_not_box_centre_is_tested():
     far = [box_at(i, 100, 300) for i in range(10)]
     centre_in_feet_out = [box_at(10 + i, 100, 230, h=90) for i in range(10)]
     assert zone_events("v", "v:1", far + centre_in_feet_out, SQUARE) == []
+
+
+# --- zone visits (track_zones) -------------------------------------------------
+
+def spans(rows):
+    return [(r.zone, round(r.start_s, 1), round(r.end_s, 1)) for r in rows]
+
+
+def test_visit_runs_from_enter_to_exit():
+    xs = [300] * 10 + [100] * 15 + [300] * 10
+    boxes = [box_at(i, x, 100) for i, x in enumerate(xs)]
+    assert spans(track_zone_visits("v", "v:1", boxes, SQUARE)) == [("square", 2.0, 5.0)]
+
+
+def test_track_inside_all_along_is_one_visit_over_the_whole_track():
+    # No enter/exit events (test above), but the track was in the zone.
+    boxes = [box_at(i, 100, 100) for i in range(20)]
+    assert spans(track_zone_visits("v", "v:1", boxes, SQUARE)) == [("square", 0.0, 3.8)]
+
+
+def test_edge_jitter_makes_no_visit():
+    # Outside, 0.4 s just inside the edge, outside again.
+    xs = [210] * 5 + [190] * 2 + [210] * 10
+    boxes = [box_at(i, x, 100) for i, x in enumerate(xs)]
+    assert track_zone_visits("v", "v:1", boxes, SQUARE) == []
+
+
+def test_overlapping_zones_each_get_a_visit():
+    boxes = [box_at(i, 200, 200) for i in range(10)]  # inside row, and so inside lot
+    assert sorted(spans(track_zone_visits("v", "v:1", boxes, NESTED))) == [
+        ("lot", 0.0, 1.8),
+        ("row", 0.0, 1.8),
+    ]
 
 
 # --- stationary ----------------------------------------------------------------
