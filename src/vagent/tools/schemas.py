@@ -203,6 +203,13 @@ class InspectClipInput(ToolInput):
         min_length=1,
         description="A yes/no question about the clip, e.g. 'Is someone opening a car trunk?'",
     )
+    n_frames: int = Field(
+        8,
+        ge=2,
+        le=16,
+        description="Frames sampled evenly from the clip. More frames catch short "
+        "actions but cost more time; 8 is usually enough.",
+    )
 
     @model_validator(mode="after")
     def start_before_end(self):

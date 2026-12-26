@@ -2,19 +2,37 @@
 
 The index (data/index/) isn't in git, so these skip on a fresh clone; build it
 with `python -m vagent.ingest.build_index`. temporal_nms is pure and always runs.
+inspect_clip is tested with a fake VLM, plus one test against the real vLLM
+server that skips when the server isn't running.
 """
 
 import sqlite3
 import time
+import urllib.request
 
 import pytest
 
 from vagent.ingest.events import DB_PATH
+from vagent.ingest.virat import video_path
 from vagent.tools.tools import TOOLS, _db, call_tool, temporal_nms
-
-needs_index = pytest.mark.skipif(not DB_PATH.exists(), reason="no index built")
+from vagent.vlm import local as vlm
 
 VIDEO = "VIRAT_S_000200_03_000657_000899"  # 241.4 s long
+
+
+def _vlm_server_up() -> bool:
+    try:
+        urllib.request.urlopen(vlm.VLM_URL + "/models", timeout=1)
+        return True
+    except OSError:
+        return False
+
+
+needs_index = pytest.mark.skipif(not DB_PATH.exists(), reason="no index built")
+needs_video = pytest.mark.skipif(
+    not video_path(VIDEO).exists(), reason="video not downloaded"
+)
+needs_vlm = pytest.mark.skipif(not _vlm_server_up(), reason="vLLM server not running")
 
 
 def ok(name: str, args: dict | None = None) -> dict:
@@ -141,23 +159,89 @@ def test_get_track_timeline_is_downsampled_to_50_points():
     assert "Downsampled" in result["note"]
 
 
+@pytest.fixture
+def fake_vlm(monkeypatch):
+    """Replace the VLM call with a fake that records what it was sent."""
+    calls = []
+
+    def fake_ask_frames(frames, question, times):
+        calls.append({"frames": frames, "question": question, "times": times})
+        return vlm.VlmVerdict(explanation="fake", answer="yes", confidence=0.5)
+
+    monkeypatch.setattr(vlm, "ask_frames", fake_ask_frames)
+    return calls
+
+
 @needs_index
-def test_inspect_clip_stub_answers_unclear():
+@needs_video
+def test_inspect_clip_sends_n_frames_with_their_times(fake_vlm):
     result = ok(
         "inspect_clip",
-        {"video_id": VIDEO, "t_start": 10, "t_end": 20, "question": "Is a car there?"},
+        {
+            "video_id": VIDEO,
+            "t_start": 10,
+            "t_end": 20,
+            "question": "Is a car there?",
+            "n_frames": 4,
+        },
     )
-    assert result["answer"] == "unclear" and result["model"] == "stub"
+    (call,) = fake_vlm
+    assert len(call["frames"]) == 4 and call["frames"][0].shape == (252, 448, 3)
+    assert call["times"] == [10.0, 13.3, 16.7, 20.0]
+    assert call["question"] == "Is a car there?"
+    assert result["answer"] == "yes" and result["model"] == vlm.VLM_MODEL
 
 
 @needs_index
-def test_inspect_clip_measures_the_clip_after_clamping():
+@needs_video
+def test_inspect_clip_measures_the_clip_after_clamping(fake_vlm):
     # 220-260 s asked, but the video ends at 241.4 s: a 21.4 s clip, under the 30 s limit.
     result = ok(
         "inspect_clip",
         {"video_id": VIDEO, "t_start": 220, "t_end": 260, "question": "q"},
     )
     assert "clamped" in result["note"]
+    assert fake_vlm[0]["times"][-1] == 241.4
+
+
+@needs_index
+@needs_video
+def test_inspect_clip_accepts_exactly_30_s_despite_float_error(fake_vlm):
+    # 32.2 - 2.2 == 30.000000000000004 in floating point.
+    ok(
+        "inspect_clip",
+        {"video_id": VIDEO, "t_start": 2.2, "t_end": 32.2, "question": "q"},
+    )
+
+
+@needs_index
+@needs_video
+def test_inspect_clip_server_down_is_a_readable_error(monkeypatch):
+    monkeypatch.setattr(
+        vlm, "VLM_URL", "http://127.0.0.1:9/v1"
+    )  # nothing listens on port 9
+    result = call_tool(
+        "inspect_clip", {"video_id": VIDEO, "t_start": 10, "t_end": 20, "question": "q"}
+    )
+    assert set(result) == {"error"} and "not reachable" in result["error"]
+
+
+@needs_index
+@needs_video
+@needs_vlm
+def test_inspect_clip_with_the_real_vlm():
+    result = ok(
+        "inspect_clip",
+        {
+            "video_id": VIDEO,
+            "t_start": 10,
+            "t_end": 20,
+            "question": "Is there a car in the parking lot?",
+        },
+    )
+    assert result["answer"] in {"yes", "no", "unclear"}
+    assert 0 <= result["confidence"] <= 1 and result["explanation"]
+    assert result["model"] == vlm.VLM_MODEL
 
 
 # --- bad inputs: an error the model can act on, never an exception ------------------
@@ -191,6 +275,17 @@ def test_inspect_clip_measures_the_clip_after_clamping():
             "only applies to stationary",
         ),
         ("get_track_timeline", {"track_id": "x:1"}, "query_tracks or query_events"),
+        (
+            "inspect_clip",
+            {
+                "video_id": VIDEO,
+                "t_start": 0,
+                "t_end": 10,
+                "question": "q",
+                "n_frames": 20,
+            },
+            "n_frames",
+        ),
         (
             "inspect_clip",
             {"video_id": VIDEO, "t_start": 0, "t_end": 120, "question": "q"},

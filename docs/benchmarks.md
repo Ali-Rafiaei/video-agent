@@ -82,3 +82,48 @@ So search can propose candidates for vehicles and scenes, but actions need the t
 | `query_events` | stationary ≥ 60 s in `parking_lot` | 6 ms |
 | `get_track_timeline` | 918 detections downsampled to 50 | 4 ms |
 | `inspect_clip` | stub until Day 17 | under 1 ms |
+
+## inspect_clip accuracy, 10 clips (2026-12-25)
+
+Qwen3-VL-8B-Instruct-FP8 on vLLM 0.35.0 (D24), RTX 3090. 8 frames per clip at 448 px on the long side, explanation-first JSON (D25), temperature 0. `scripts/eval_inspect_clip.py --seed 0`. There are 5 ground-truth events, and each is paired with a window of the same length and the same question in which no annotated event overlaps. Ground truth is used only to choose the clips and score the answers. All 10 annotations were checked by eye and are correct.
+
+| # | Clip, window | Question | Truth | Answer | Note from checking the video |
+|---|---|---|---|---|---|
+| 1 | `000202_00` 345.7–353.2 s | getting out of a vehicle | yes | no ✗ | person in white leaving a white vehicle; box 77×44 px at full resolution |
+| 2 | `000200_01` 8.9–16.4 s | getting out of a vehicle | no | yes ✗ | **hallucinated**: says a red car stops and someone gets out; the only red vehicle is a tractor passing on the road |
+| 3 | `000202_00` 455.4–464.3 s | getting out of a vehicle | yes | yes ✓ | the largest event: 6 people get out of 3 cars |
+| 4 | `000201_05` 120.3–129.2 s | getting out of a vehicle | no | no ✓ | |
+| 5 | `000205_02` 143.5–149.1 s | getting into a vehicle | yes | no ✗ | the person is mostly hidden by the car within the padded window; the approach happens earlier |
+| 6 | `000203_08` 23.4–29.0 s | getting into a vehicle | no | no ✓ | |
+| 7 | `000202_00` 13.9–18.2 s | opening a trunk | yes | no ✗ | small person, partly hidden; box 57×42 px |
+| 8 | `000203_06` 7.7–12.0 s | opening a trunk | no | no ✓ | |
+| 9 | `000200_04` 375.1–390.8 s | carrying an object | yes | no ✗ | VIRAT counts backpacks and a stack of papers as "carrying"; the model looked for objects in hand |
+| 10 | `000206_09` 27.9–43.6 s | carrying an object | no | unclear ✗ | a cyclist, and a person with a backpack entering at about 44 s, just after the window |
+
+**Accuracy 4/10** (positives 1/5, negatives 3/5, 1 unclear). Median latency 1.4 s per call, including frame extraction (range 1.2–3.2 s). GPU memory while serving: 17.8 of 24.6 GB in total, of which vLLM uses 15.5 GB.
+
+**Why it fails, from checking the videos:**
+- **The actions are tiny.** The annotated people are about 60–80 × 30–45 px at full resolution, so about 25×15 px in the 448 px frames we send. The one positive it got right is the largest, closest event.
+- **The question is ambiguous** for "carrying an object": the dataset's definition includes backpacks.
+- **One window started too late** to show the person approaching the car (clip 5).
+- **One clear hallucination** (clip 2): the model "saw" the event it was asked about.
+
+### Follow-up runs: higher resolution and more padding (2026-12-25)
+
+Two changes were tried on the reasoning above, then measured on seed 0 and on a fresh seed 1:
+- frames at full resolution (1280×720, about 920 tokens per frame instead of about 112)
+- 3 s padding instead of 1 s for getting into or out of a vehicle, so the walk to or from the car is in the window
+
+The first seed-0 padding runs were invalid: the eval drew positives and negatives from one random stream, so a different padding changed which positive events were picked (see `bugs.md`). The resolution comparison used identical clips and stands. The padding runs below use the fixed selection, in which only the window lengths differ.
+
+| Comparison (same clips) | Seed 0 | Seed 1 | Median latency |
+|---|---|---|---|
+| 448 px vs 1280 px, both pad 3 (old selection) | 6/10 vs 6/10 | 5/10 vs 5/10 | 1.4 s vs **4.1 s** |
+| pad 1 vs pad 3, both 448 px (fixed selection) | 4/10 vs 4/10 | 3/10 vs 3/10 | 1.4 s vs 1.4 s |
+
+**Neither change helped.** At 1280 px individual answers moved in both directions, and the seed-0 tractor hallucination came back. Repeating a clip with the same window and settings gave identical answers and confidences in every case checked, so the run-to-run differences come from which clips were sampled, not from the model.
+
+**Overall:** about 40% on a balanced yes/no test across all runs. That is chance level for these small human actions in whole frames. With 10 clips per run, each clip is 10 points and the 95% interval around 4/10 is roughly 15–75%, so no difference measured here is significant. Several negatives got confident "yes" answers, so the model doesn't simply lean towards "no". Two of them could be events VIRAT didn't annotate and are worth checking by eye (`later.md`).
+
+What `inspect_clip` did get right: coarse, vehicle- and scene-level facts (car 3 parking with explanation-first output, "no bus", "a white pickup in frame 6").
+

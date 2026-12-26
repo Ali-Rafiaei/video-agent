@@ -21,11 +21,14 @@ from pydantic import BaseModel, ValidationError
 
 from vagent.ingest.events import (
     DB_PATH,
+    EPS,
     camera_name,
     ground_point,
     load_zones,
     smallest_zone,
 )
+from vagent.ingest.video import extract_clip
+from vagent.ingest.virat import video_path
 from vagent.store.vectors import get_collection
 from vagent.store.vectors import search_frames as chroma_search
 from vagent.tools.schemas import (
@@ -47,6 +50,7 @@ from vagent.tools.schemas import (
     TrackInfo,
     VideoInfo,
 )
+from vagent.vlm import local as vlm
 
 NMS_WINDOW_S = (
     5.0  # search hits closer than this to a better hit (same video) are duplicates
@@ -55,6 +59,9 @@ NMS_OVERFETCH = (
     5  # fetch top_k * this from Chroma, so top_k survive the duplicate removal
 )
 MAX_TIMELINE = 50  # get_track_timeline returns at most this many points
+CLIP_MAX_SIDE = (
+    448  # long side of frames sent to the VLM: 448x252 is ~112 tokens, 1280x720 ~920
+)
 MAX_CLIP_S = 30.0  # inspect_clip refuses longer clips: VLM cost grows with length
 
 
@@ -396,20 +403,27 @@ def get_track_timeline(inp: GetTrackTimelineInput) -> GetTrackTimelineOutput:
 
 
 def inspect_clip(inp: InspectClipInput) -> InspectClipOutput:
-    """Stub until the local VLM is served: checks the arguments, answers unclear."""
+    """Sample frames from the clip and ask the local VLM (vlm/local.py) the question."""
     _, t_end, note = _check_window(inp.video_id, inp.t_start, inp.t_end)
-    if t_end - inp.t_start > MAX_CLIP_S:
+    if t_end - inp.t_start > MAX_CLIP_S + EPS:  # 276.1 - 246.1 == 30.00000000000003
         raise ToolError(
             f"the clip is {t_end - inp.t_start:.1f} s; inspect_clip takes at most {MAX_CLIP_S:.0f} s. "
             "Narrow the time with query_events or search_frames first."
         )
-    return InspectClipOutput(
-        answer="unclear",
-        confidence=0.0,
-        explanation="The vision-language model is not connected yet.",
-        model="stub",
-        note=note,
+    frames = extract_clip(
+        video_path(inp.video_id),
+        inp.t_start,
+        t_end,
+        inp.n_frames,
+        max_side=CLIP_MAX_SIDE,
     )
+    # extract_clip spaces frames evenly over the window (fewer if the window is tiny).
+    times = np.linspace(inp.t_start, t_end, len(frames)).round(1).tolist()
+    try:
+        verdict = vlm.ask_frames(frames, inp.question, times)
+    except vlm.VlmError as e:
+        raise ToolError(str(e)) from e
+    return InspectClipOutput(**verdict.model_dump(), model=vlm.VLM_MODEL, note=note)
 
 
 # ---------------------------------------------------------------- registry and entry point
@@ -497,13 +511,15 @@ TOOLS: dict[str, Tool] = {
         fn=inspect_clip,
         input_model=InspectClipInput,
         description=(
-            "Ask a vision-language model a yes/no question about a short clip. It looks at a few "
-            "frames and answers yes, no or unclear, with a confidence and a short explanation. "
+            "Ask a vision-language model a yes/no question about a short clip. It looks at "
+            "n_frames evenly spaced frames and answers yes, no or unclear, with a short "
+            "explanation and a confidence. The confidence is the model's own estimate, not a "
+            "measured probability: weigh the explanation, not the number. "
             "Use it to verify a moment found with the other tools, e.g. 'Is someone opening a car "
             "trunk?'. "
             "Don't use it to search: it only sees the clip you give it. "
-            f"Cost: expensive, runs a VLM for several seconds; clips are limited to {MAX_CLIP_S:.0f} s, "
-            "so narrow the time with the other tools first."
+            "Cost: expensive, runs a VLM on the GPU, about 1-2 s for 8 frames; clips are "
+            f"limited to {MAX_CLIP_S:.0f} s, so narrow the time with the other tools first."
         ),
     ),
 }

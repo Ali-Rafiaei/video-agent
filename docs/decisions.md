@@ -106,3 +106,13 @@ Neighbouring frames of the fixed camera are about 0.998 similar, so MMR's embedd
 
 **D23. A stationary event matches a zone if the object stood anywhere inside it, not only in the zone its `zone` column names.**
 The column holds the smallest zone (D18), so a car parked in `parking_row_d` is labelled `parking_row_d`. Matching the column alone, "stationary in parking_lot" found 14 events; also checking the track's zone visits (D21) finds 819.
+
+**D24. The local VLM is Qwen3-VL-8B-Instruct-FP8, not the roadmap's Qwen2.5-VL-7B-Instruct-AWQ.**
+Qwen2.5-VL is from early 2025. Qwen3-VL (October 2025) is the same family and chat format, and its technical report puts the 8B on par with Qwen2.5-VL-72B on video tasks. Qwen publishes the FP8 checkpoint itself and recommends vLLM. The cost is memory: about 9–10 GB of 8-bit weights instead of about 6 GB at 4 bits. The RTX 3090 also has no FP8 hardware, so vLLM stores the weights in 8 bits but computes in 16 bits, which saves memory but no time. The fallback, if it won't load or is too slow, is Qwen2.5-VL-7B-AWQ. Swapping is a model name in the serve command and the config, since the agent only talks to vLLM's OpenAI-compatible API.
+
+**D25. The VLM's JSON verdict lists `explanation` before `answer`.**
+With constrained decoding the model writes the fields in schema order, so `answer` first meant committing to yes/no before any reasoning. On car 3 parking (`000200_00`, 5–25 s, 8 frames), answer-first said "no" at 0.98 confidence, though the same model described the parking correctly when asked to describe the clip in free form. Explanation-first said "yes" at 0.95, and the "is there a bus" control stayed "no". That's one clip, so the 10-clip test is the real check.
+
+**D26. `inspect_clip` keeps 448 px frames, and its yes/no on small human actions is not treated as evidence.**
+Full-resolution frames scored the same as 448 px on identical clips (6 vs 6 and 5 vs 5) at 3× the latency (4.1 s vs 1.4 s). Across all 10-clip runs the model is at about 40% on getting in or out of a vehicle, opening a trunk and carrying, which is chance. The agent should use `inspect_clip` for vehicle- and scene-level checks, and lean on tracks and events for human actions. The eval keeps 3 s padding for getting in or out, because the approach to the car is the visible part, but it has no measured effect.
+
